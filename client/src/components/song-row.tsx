@@ -1,3 +1,4 @@
+import { askConfirm } from "@/lib/ask";
 import { useState, useRef, useEffect } from "react";
 import { type LocalSong as Song } from "@/lib/local-db";
 import { useUpdateSong, useDeleteSong } from "@/hooks/use-local-data";
@@ -691,9 +692,9 @@ export function SongRow({
         style={{ color: "transparent", background: "transparent" }}
         onMouseEnter={(e) => { e.currentTarget.style.color = "#a8a8a0"; e.currentTarget.style.background = "#141312"; }}
         onMouseLeave={(e) => { e.currentTarget.style.color = "transparent"; e.currentTarget.style.background = "transparent"; }}
-        onClick={() => {
+        onClick={async () => {
           const titleLabel = song.title || "(無題)";
-          const confirmed = window.confirm(`「${titleLabel}」を削除しますか？`);
+          const confirmed = await askConfirm(`「${titleLabel}」を削除しますか？`);
           if (!confirmed) return;
           deleteSong.mutate({ id: song.id, setlistId }, {
             onSuccess: () => toast({ title: "Deleted" }),

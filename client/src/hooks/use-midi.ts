@@ -15,7 +15,6 @@ export interface MidiMessage {
 }
 
 interface UseMidiOptions {
-  onMessage?: (message: MidiMessage) => void;
   onNoteOn?: (note: number, velocity: number, channel: number) => void;
 }
 
@@ -46,28 +45,28 @@ export function useMidi(options: UseMidiOptions = {}) {
     if (!event.data || event.data.length < 2) return;
 
     const status = event.data[0];
+    // 時刻の信号（MTC・クロックなど）は曲の頭出しに使わない。同じ線に流れて
+    // くると 1 秒に 100 回以上届き、そのたびに画面全体を描き直していた。
+    if (status >= 0xf0) return;
     const note = event.data[1];
     const velocity = event.data[2];
     const command = status & 0xf0;
     const channel = status & 0x0f;
 
+    // 使うのは「音が鳴った」合図だけ。離した合図やつまみの動きは読み捨てる。
+    if (command !== 0x90 || !(velocity > 0)) return;
+
     const message: MidiMessage = {
       command,
       note,
-      velocity: velocity || 0,
+      velocity,
       channel,
       timestamp: event.timeStamp,
     };
 
-    console.log(`[MIDI] Message: cmd=0x${command.toString(16)} note=${note} vel=${velocity} ch=${channel + 1} raw=[${Array.from(event.data).map(b => '0x' + b.toString(16)).join(',')}]`);
-
     setLastMessage(message);
-    optionsRef.current.onMessage?.(message);
-
-    if (command === 0x90 && velocity > 0) {
-      console.log(`[MIDI] Note ON: note=${note} vel=${velocity} ch=${channel + 1}`);
-      optionsRef.current.onNoteOn?.(note, velocity, channel);
-    }
+    console.log(`[MIDI] Note ON: note=${note} vel=${velocity} ch=${channel + 1}`);
+    optionsRef.current.onNoteOn?.(note, velocity, channel);
   }, []);
 
   const connectDevices = useCallback((midiAccess: MIDIAccess) => {

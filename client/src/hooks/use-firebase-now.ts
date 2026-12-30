@@ -14,7 +14,7 @@
 // 連続書き込みは inFlightRef で直列化、失敗時は throttled toast。
 
 import { useEffect, useRef } from "react";
-import { writeCdsNow, clearCdsNow, registerCdsNowDisconnect, onCdsNowConnected, type CdsNowSnapshot } from "@/lib/cds-now";
+import { writeCdsNow, clearCdsNow, registerCdsNowDisconnect, cancelCdsNowDisconnect, onCdsNowConnected, type CdsNowSnapshot } from "@/lib/cds-now";
 import { toast } from "@/hooks/use-toast";
 
 type CountdownStatus = "idle" | "running" | "paused" | "finished";
@@ -131,9 +131,9 @@ export function useFirebaseNow({
   // PC sleep; React unmount cleanup does NOT cover tab close.
   useEffect(() => {
     const off = onCdsNowConnected(() => {
-      registerCdsNowDisconnect();
       const snap = lastSnapshotRef.current;
       if (snap) {
+        registerCdsNowDisconnect();
         // 凍結スナップショットをそのまま再送すると updatedAt だけ今の時刻になり、
         // スマホの残り時間が「最後の遷移時点の値」まで巻き戻って見える。
         // 時間系フィールドだけ毎 tick 更新済みの ref から現在値で組み直して送る。
@@ -216,11 +216,13 @@ export function useFirebaseNow({
           activeCueBlink: idleCue.blink ?? null,
           activeCueBlinkSpeed: idleCue.blinkSpeed ?? null,
         };
+        if (!lastSnapshotRef.current) registerCdsNowDisconnect();
         lastSnapshotRef.current = snapshot;
         const op = writeCdsNow(snapshot).catch((e) => reportError("write", e));
         inFlightRef.current = inFlightRef.current.then(() => op);
       } else if (prevStatus === "running" || prevStatus === "paused" || prevStatus === "finished" || cueChanged) {
         lastSnapshotRef.current = null;
+        cancelCdsNowDisconnect();
         const op = clearCdsNow().catch((e) => reportError("clear", e));
         inFlightRef.current = inFlightRef.current.then(() => op);
       }
@@ -253,6 +255,7 @@ export function useFirebaseNow({
       activeCueBlink: cue?.blink ?? null,
       activeCueBlinkSpeed: cue?.blinkSpeed ?? null,
     };
+    if (!lastSnapshotRef.current) registerCdsNowDisconnect();
     lastSnapshotRef.current = snapshot;
     const op = writeCdsNow(snapshot).catch((e) => reportError("write", e));
     inFlightRef.current = inFlightRef.current.then(() => op);

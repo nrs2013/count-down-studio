@@ -41,8 +41,8 @@ export function serializeSongForExport(s: LocalSong): ExportedSong {
 // orderIndex is excluded — caller supplies it.
 export function normalizeSongForImport(s: any): NormalizedSong {
   return {
-    title: s.title ?? "",
-    nextTitle: s.nextTitle ?? null,
+    title: String(s.title ?? ""),
+    nextTitle: s.nextTitle == null ? null : String(s.nextTitle),
     artist: s.artist ?? null,
     durationSeconds: typeof s.durationSeconds === "number" ? s.durationSeconds : 0,
     midiNote: typeof s.midiNote === "number" ? s.midiNote : null,

@@ -216,6 +216,9 @@ export function StyledSelect({
       onChange={(e) => {
         onChange(e);
         e.currentTarget.style.color = e.currentTarget.value ? "rgba(255,255,255,0.8)" : "rgba(255,255,255,0.2)";
+        // 選んだら欄から手を離す。欄に残っていると、次に押した cue のキー（← →）が
+        // cue にならず、選んだばかりの MIDI の番号を書き換えてしまう。
+        e.currentTarget.blur();
       }}
       tabIndex={-1}
       className={`text-base py-1 h-[38px] rounded-sm focus:outline-none transition-all duration-200 appearance-none cursor-pointer ${className}`}

@@ -3,6 +3,8 @@ import { useLocation } from "wouter";
 import { useIsMobile, useDeviceType } from "@/hooks/use-mobile";
 import { useMidi } from "@/hooks/use-midi";
 import { useCountdown } from "@/hooks/use-countdown";
+import { askConfirm } from "@/lib/ask";
+import { readShowResume, saveShowResume, clearShowResume, markShowLeft, type ShowResume } from "@/lib/show-resume";
 import { useAppMode } from "@/hooks/use-app-mode";
 import { type LocalSong as Song, localDB } from "@/lib/local-db";
 import { serializeSongForExport, normalizeSongForImport } from "@/lib/song-serialize";
@@ -18,6 +20,7 @@ import {
   useUpdateSong,
   useUpdateSetlist,
   useReorderSongs,
+  useActivateSetlist,
   useCues,
 } from "@/hooks/use-local-data";
 import { queryClient } from "@/lib/queryClient";
@@ -250,9 +253,9 @@ function MobileSongCard({
         <button
           tabIndex={-1}
           className="shrink-0 w-7 h-7 rounded-full flex items-center justify-center text-white/30 active:text-red-400 transition-all duration-200"
-          onClick={() => {
+          onClick={async () => {
             const titleLabel = song.title || "(無題)";
-            const confirmed = window.confirm(`「${titleLabel}」を削除しますか？`);
+            const confirmed = await askConfirm(`「${titleLabel}」を削除しますか？`);
             if (!confirmed) return;
             deleteSong.mutate({ id: song.id, setlistId }, {
               onSuccess: () => toast({ title: "Deleted" }),
@@ -348,6 +351,9 @@ function MobileSongCard({
   );
 }
 
+// この読み込みの中で、編集画面を一度でも出したか。
+let manageShownBefore = false;
+
 export default function Manage() {
   const [, navigate] = useLocation();
   const isMobile = useIsMobile();
@@ -357,11 +363,24 @@ export default function Manage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const concertIME = useIMEGuard();
   const countdown = useCountdown();
-  const { broadcast, outputOpen, outputFullscreen, requestOutputFullscreen } = useAppMode();
+  const { broadcast, outputOpen, outputLost, outputFullscreen, requestOutputFullscreen } = useAppMode();
   const midiNoteOnRef = useRef<((note: number, velocity: number, channel: number) => void) | null>(null);
   const midi = useMidi({ onNoteOn: (note, vel, ch) => midiNoteOnRef.current?.(note, vel, ch) });
 
   const [currentSongId, setCurrentSongId] = useState<number | null>(null);
+
+  // 本番中に読み込み直された時の「続きから」。戻し終わるまで null にならない。
+  const [resume, setResume] = useState<ShowResume | null>(readShowResume);
+  const resumeFromReloadRef = useRef(!manageShownBefore);
+  const resumedSongRef = useRef<{ songId: number; startedAt: number } | null>(null);
+  useEffect(() => {
+    manageShownBefore = true;
+    window.addEventListener("pagehide", markShowLeft);
+    return () => {
+      window.removeEventListener("pagehide", markShowLeft);
+      markShowLeft();
+    };
+  }, []);
   // Press-and-hold cue overlay drawn on the sub-display. Now driven by the
   // user's customisable Cue Library — pressing any cue's shortcut key sets
   // activeCueId to that cue's id, releasing clears it. Skipped while focus
@@ -389,7 +408,6 @@ export default function Manage() {
   }, []);
   const segmentStartAtRef = useRef<number | null>(null);
   const segmentTypeRef = useRef<"song" | "mc" | "encore" | null>(null);
-  const prevTrackedSongIdRef = useRef<number | null>(null);
   const [mcSegments, setMcSegments] = useState<number[]>([]);
   const [encoreSegments, setEncoreSegments] = useState<number[]>([]);
   // When true, suppress the recurring countdown broadcast so the summary screen on the
@@ -521,7 +539,8 @@ export default function Manage() {
     ? setlists.find((s) => s.id === selectedSetlistId)
     : setlists.find((s) => s.isActive) ?? setlists[0];
 
-  const { data: songs = [] } = useSongs(activeSetlist?.id);
+  const { data: songsData } = useSongs(activeSetlist?.id);
+  const songs = songsData ?? [];
   const sortedSongs = [...songs].sort((a, b) => a.orderIndex - b.orderIndex);
 
   const currentSongIndex = currentSongId !== null ? sortedSongs.findIndex((s) => s.id === currentSongId) : -1;
@@ -549,6 +568,70 @@ export default function Manage() {
     }
   }, [sortedSongs, currentSongId, countdown]);
 
+  // 続きから戻す。セトリと曲が読めてから 1 回だけ。
+  useEffect(() => {
+    if (!resume || loadingSetlists) return;
+    const giveUp = () => { clearShowResume(); setResume(null); };
+    if (!setlists.some((s) => s.id === resume.setlistId)) { giveUp(); return; }
+    if (activeSetlist?.id !== resume.setlistId) {
+      // 一覧から別の公演を選び直して来た時は、前の公演を持ち込まない
+      if (!resumeFromReloadRef.current) { giveUp(); return; }
+      setSelectedSetlistId(resume.setlistId);
+      return;
+    }
+    if (!songsData) return;
+    if (!songsData.some((s) => s.id === resume.songId)) { giveUp(); return; }
+    const passed = (Date.now() - resume.at) / 1000;
+    const elapsed = resume.elapsed + (resume.status === "running" ? passed : 0);
+    resumedSongRef.current = { songId: resume.songId, startedAt: Date.now() - elapsed * 1000 };
+    countdown.restore(resume, passed);
+    setCurrentSongId(resume.songId);
+    setResume(null);
+    toast({ title: "続きから戻しました", description: "画面が読み込み直されたので、途中だった曲の残り時間を引き継ぎました。" });
+  }, [resume, loadingSetlists, setlists, activeSetlist?.id, songsData, countdown, toast]);
+
+  // 続きから戻すための控えを 1 秒ごとに書く
+  const wholeSecond = Math.floor(countdown.elapsedSeconds);
+  useEffect(() => {
+    if (resume) return;
+    if (countdown.status === "idle" || currentSongId === null || !activeSetlist) {
+      clearShowResume();
+      return;
+    }
+    saveShowResume({
+      setlistId: activeSetlist.id,
+      songId: currentSongId,
+      at: Date.now(),
+      status: countdown.status,
+      isCountUp: countdown.isCountUp,
+      total: countdown.totalSeconds,
+      remaining: countdown.remainingSeconds,
+      elapsed: countdown.elapsedSeconds,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resume, countdown.status, countdown.isCountUp, countdown.totalSeconds, wholeSecond, currentSongId, activeSetlist?.id]);
+
+  // 本番中にうっかりタブを閉じる・読み込み直すのを、一度止めて聞く
+  useEffect(() => {
+    if (!outputOpen || countdown.status === "idle") return;
+    const ask = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [outputOpen, countdown.status]);
+
+  // 本番の途中で出力窓が消えたら知らせる（出力窓の読み込み直しは数えない）
+  useEffect(() => {
+    if (!outputLost) return;
+    const t = setTimeout(() => {
+      toast({
+        title: "出力の窓が閉じています",
+        description: "残り時間と MIDI は動き続けています。SHOW の ON を押すと、途中から舞台袖に戻ります。",
+        variant: "destructive",
+      });
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [outputLost, toast]);
+
   const prevStatusRef = useRef(countdown.status);
   useEffect(() => {
     const prev = prevStatusRef.current;
@@ -557,7 +640,9 @@ export default function Manage() {
       const idx = sortedSongs.findIndex((s) => s.id === currentSongId);
       const nextIdx = idx + 1;
       const nextSong = sortedSongs[nextIdx];
-      if (nextIdx < sortedSongs.length && nextSong.isMC) {
+      // 尺が 0:00 のままの曲は「終わった」のではなく「尺が入っていない」。
+      // 始めた瞬間に次の MC へ飛んでしまうので、自動で進めない。
+      if (countdown.totalSeconds > 0 && nextIdx < sortedSongs.length && nextSong.isMC) {
         // This path bypasses startSong(), so dismiss the event-info
         // screensaver here too — otherwise its broadcast suppression
         // would keep the MC timer off the LED entirely.
@@ -580,6 +665,18 @@ export default function Manage() {
   sortedSongsRef.current = sortedSongs;
   useEffect(() => {
     const now = Date.now();
+
+    // 読み込み直しで続きから戻した時は「曲を始めた」ではない。1曲目でも集計を
+    // 消さず、曲（MC）が始まった元の時刻から数え続ける。
+    const resumed = resumedSongRef.current;
+    resumedSongRef.current = null;
+    if (resumed && resumed.songId === currentSongId) {
+      const song = sortedSongsRef.current.find((s) => s.id === currentSongId);
+      segmentStartAtRef.current = resumed.startedAt;
+      segmentTypeRef.current = song?.isMC ? "mc" : song?.isEncore ? "encore" : "song";
+      if (concertStartAtRef.current === null) stampConcertStart(resumed.startedAt);
+      return;
+    }
 
     // === AUTO-RESET: playing the topmost song in the setlist starts a fresh concert ===
     // Per Director request (2026-05-06): rehearsing song 1 many times before the
@@ -606,7 +703,6 @@ export default function Manage() {
         segmentStartAtRef.current = null;
         segmentTypeRef.current = null;
       }
-      prevTrackedSongIdRef.current = currentSongId;
       return;
     }
 
@@ -629,7 +725,6 @@ export default function Manage() {
       segmentStartAtRef.current = null;
       segmentTypeRef.current = null;
     }
-    prevTrackedSongIdRef.current = currentSongId;
   }, [currentSongId]);
 
   // End-concert handler: finalize current segment, then broadcast the summary to the sub-display.
@@ -762,6 +857,8 @@ export default function Manage() {
       // If the director starts a song after an End-of-Show summary, clear it so the
       // countdown display takes over again.
       if (summaryActive) setSummaryActive(false);
+      // 戻し終わる前に次の曲の合図が来たら、そちらを優先する
+      setResume(null);
       setCurrentSongId(song.id);
       setLiveTitleOverrides(null);
       setLiveDurationOverride(null);
@@ -796,7 +893,8 @@ export default function Manage() {
       // C1: 編集モード（SET LIST）やモーダル表示中は MIDI で曲を始動しない。
       // リハ中にセトリ編集していて卓から信号が来ると裏でショーが進行し、
       // 公演集計（開始時刻・MC履歴）が黙って消される事故があった。
-      if (!outputOpen) return;
+      // ただし本番の途中で出力窓だけが消えた時は、続きの曲を取りこぼさない。
+      if (!outputOpen && !(outputLost && countdown.status !== "idle")) return;
       if (excelImportSheets) return;
       const matchedIndex = sortedSongs.findIndex(
         (song) =>
@@ -807,7 +905,7 @@ export default function Manage() {
         startSong(matchedIndex);
       }
     },
-    [sortedSongs, startSong, outputOpen, excelImportSheets],
+    [sortedSongs, startSong, outputOpen, outputLost, countdown.status, excelImportSheets],
   );
 
   useEffect(() => {
@@ -818,14 +916,15 @@ export default function Manage() {
   // 先にある曲が常に勝つため、終盤でそのノートを叩くと前の曲へ巻き戻る事故になる。
   const lastMidiDupWarnRef = useRef("");
   useEffect(() => {
-    const seen = new Map<string, string>();
+    const seen: Song[] = [];
     const dups: string[] = [];
     for (const s of sortedSongs) {
       if (s.midiNote == null) continue;
-      const key = `${s.midiNote}/${s.midiChannel ?? "all"}`;
-      const prev = seen.get(key);
-      if (prev) dups.push(`Note ${s.midiNote}: 「${prev}」と「${s.title}」`);
-      else seen.set(key, s.title);
+      // チャンネル指定なしの曲は、どのチャンネルの曲ともぶつかる
+      const prev = seen.find((p) => p.midiNote === s.midiNote &&
+        (p.midiChannel == null || s.midiChannel == null || p.midiChannel === s.midiChannel));
+      if (prev) dups.push(`Note ${s.midiNote}: 「${prev.title}」と「${s.title}」`);
+      else seen.push(s);
     }
     const sig = dups.join("|");
     if (sig && sig !== lastMidiDupWarnRef.current) {
@@ -978,6 +1077,8 @@ export default function Manage() {
     if (!outputOpen || showEventInfoOnPrimary) return;
     // Don't overwrite the End-of-Show summary that we're intentionally displaying.
     if (summaryActive) return;
+    // 続きから戻し終わるまで、空の画面を舞台袖に送らない
+    if (resume) return;
     broadcast({
       formattedTime: displayTime,
       status: displayStatus,
@@ -1002,9 +1103,10 @@ export default function Manage() {
       activeCueId,
       activeCue: activeCueId != null ? (cues.find((c) => c.id === activeCueId) ?? null) : null,
     });
-  }, [broadcast, outputOpen, showEventInfoOnPrimary, summaryActive, displayTime, displayStatus, countdown.progress, countdown.remainingSeconds, displaySongTitle, displayNextTitle, displayIsEvent, displayXTime, displayIsMC, displayIsEncore, countdown.isCountUp, countdown.elapsedSeconds, displayMcTarget, subTimerTotal, subTimerRemaining, subTimerFormatted, subTimerActive, activeCueId, cues]);
+  }, [broadcast, resume, outputOpen, showEventInfoOnPrimary, summaryActive, displayTime, displayStatus, countdown.progress, countdown.remainingSeconds, displaySongTitle, displayNextTitle, displayIsEvent, displayXTime, displayIsMC, displayIsEncore, countdown.isCountUp, countdown.elapsedSeconds, displayMcTarget, subTimerTotal, subTimerRemaining, subTimerFormatted, subTimerActive, activeCueId, cues]);
 
   const createSetlist = useCreateSetlist();
+  const activateSetlist = useActivateSetlist();
   const deleteSetlist = useDeleteSetlist();
   const updateSetlist = useUpdateSetlist();
   const addSong = useCreateSong();
@@ -1045,7 +1147,7 @@ export default function Manage() {
       }
       if (!activeSetlist) return;
       const importName = data.name || file.name.replace(/\.(scd|json)$/i, "");
-      const confirmed = window.confirm(
+      const confirmed = await askConfirm(
         `「${importName}」をインポートしますか？\n現在のセットリストのデータは上書きされます。`
       );
       if (!confirmed) return;
@@ -1454,19 +1556,26 @@ export default function Manage() {
     } as any);
   }, [activeSetlist, addSong]);
 
+  // 矢印や New で開いた公演を「今の公演」として覚える。以前は覚えて
+  // いなかったので、開き直すと前の公演に戻り、その曲順で MIDI を受けていた。
+  const openSetlist = (id: number) => {
+    setSelectedSetlistId(id);
+    activateSetlist.mutate(id);
+  };
+
   const handleNewConcert = () => {
     createSetlist.mutate({ name: "New Concert", isActive: false }, {
       onSuccess: (newSetlist) => {
-        setSelectedSetlistId(newSetlist.id);
+        openSetlist(newSetlist.id);
       },
     });
   };
 
-  const handleDeleteConcert = () => {
+  const handleDeleteConcert = async () => {
     if (!activeSetlist) return;
     const songCount = sortedSongs.length;
     const name = activeSetlist.name || "(無題)";
-    const confirmed = window.confirm(
+    const confirmed = await askConfirm(
       `「${name}」を本当に削除しますか？\n\n含まれる ${songCount} 曲もまとめて消えます。この操作は元に戻せません。`
     );
     if (!confirmed) return;
@@ -1533,13 +1642,13 @@ export default function Manage() {
 
   const goToPrevSetlist = () => {
     if (currentSetlistIndex > 0) {
-      setSelectedSetlistId(setlists[currentSetlistIndex - 1].id);
+      openSetlist(setlists[currentSetlistIndex - 1].id);
     }
   };
 
   const goToNextSetlist = () => {
     if (currentSetlistIndex < setlists.length - 1) {
-      setSelectedSetlistId(setlists[currentSetlistIndex + 1].id);
+      openSetlist(setlists[currentSetlistIndex + 1].id);
     }
   };
 

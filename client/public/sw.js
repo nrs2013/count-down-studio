@@ -3,7 +3,7 @@
 // We derive BASE_PATH from self.location so the same file works for local dev
 // (BASE_PATH = "/") and any other future deployment subpath.
 
-const CACHE_NAME = "songcountdown-v84";
+const CACHE_NAME = "songcountdown-v85";
 const BASE_PATH = self.location.pathname.replace(/sw\.js$/, "");
 
 const PRECACHE_URLS = [
@@ -30,88 +30,93 @@ const ASSET_URL_REGEX = new RegExp(
 // 相対 "./" を拾って assets/ 配下として解決する。
 const CHUNK_IMPORT_REGEX = /import\(["']\.\/([^"']+)["']\)/g;
 
+// 画面を開くのに要る物（本体・見た目・後から読む部品）を全部そろえる。
+// 1 つでも取れなければ失敗にして、今の版をそのまま使い続ける。以前は古い控えを
+// 消してから取りに行っていたので、途中で電波が切れると、次に電波の無い所で
+// 開いた時に真っ白になった。
+async function precacheAll() {
+  const cache = await caches.open(CACHE_NAME);
+  await cache.addAll(PRECACHE_URLS.filter((u) => u !== BASE_PATH));
+
+  const page = await fetch(BASE_PATH, { cache: "no-store" });
+  if (!page.ok) throw new Error("page " + page.status);
+  const html = await page.clone().text();
+
+  const done = new Set();
+  const getAsset = async (url) => {
+    if (done.has(url)) return;
+    done.add(url);
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(url + " " + res.status);
+    await cache.put(url, res.clone());
+    if (!url.endsWith(".js")) return;
+    const js = await res.text();
+    await Promise.all(
+      [...js.matchAll(CHUNK_IMPORT_REGEX)].map((m) => getAsset(ASSETS_PREFIX + m[1])),
+    );
+  };
+  const assets = [...html.matchAll(ASSET_URL_REGEX)].map((m) => m[1]);
+  if (assets.length === 0) throw new Error("no assets in page");
+  await Promise.all(assets.map(getAsset));
+
+  // 入口は最後。ここまで来た時だけ、この版で開けるようになる。
+  await cache.put(BASE_PATH, page);
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(PRECACHE_URLS);
-    })
-  );
-  self.skipWaiting();
+  event.waitUntil(precacheAll().then(() => self.skipWaiting()));
 });
+
+// 自分より古い版の控えだけを消す。同じ住所（nrs2013.github.io）のほかのアプリの
+// 控えと、いま届いている途中の新しい版の控えには触らない。
+const versionOf = (key) => Number((key.match(/^songcountdown-v(\d+)$/) || [])[1] || 0);
+async function dropOlderCaches() {
+  const keys = await caches.keys();
+  await Promise.all(
+    keys
+      .filter((key) => versionOf(key) > 0 && versionOf(key) < versionOf(CACHE_NAME))
+      .map((key) => caches.delete(key)),
+  );
+}
+
+// 控えは必ず自分の版から探す（古い版が残っていても混ざらない）
+const fromCache = (key) => caches.open(CACHE_NAME).then((cache) => cache.match(key));
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => {
-        return Promise.all(
-          keys
-            .filter((key) => key !== CACHE_NAME)
-            .map((key) => caches.delete(key))
-        );
-      })
-      .then(() => self.clients.claim())
-      .then(() => {
-        return caches.open(CACHE_NAME).then(async (cache) => {
-          try {
-            const response = await fetch(BASE_PATH, { cache: "no-store" });
-            cache.put(BASE_PATH, response.clone());
-            const html = await response.text();
-
-            const assetUrls = new Set();
-            const srcMatches = html.matchAll(ASSET_URL_REGEX);
-            for (const m of srcMatches) {
-              assetUrls.add(m[1]);
-            }
-
-            await Promise.all(
-              [...assetUrls].map(async (url) => {
-                const existing = await cache.match(url);
-                if (existing) return;
-                try {
-                  const res = await fetch(url);
-                  if (res.ok) await cache.put(url, res);
-                } catch {}
-              })
-            );
-
-            for (const url of assetUrls) {
-              if (!url.endsWith(".js")) continue;
-              try {
-                const cached = await cache.match(url);
-                if (!cached) continue;
-                const jsText = await cached.clone().text();
-                const chunkMatches = jsText.matchAll(CHUNK_IMPORT_REGEX);
-                for (const m of chunkMatches) {
-                  // "./chunk-xxx.js" は importer (assets/index-*.js) からの相対 = assets/ 配下
-                  const chunkUrl = ASSETS_PREFIX + m[1];
-                  const chunkExisting = await cache.match(chunkUrl);
-                  if (!chunkExisting) {
-                    try {
-                      const chunkRes = await fetch(chunkUrl);
-                      if (chunkRes.ok) await cache.put(chunkUrl, chunkRes);
-                    } catch {}
-                  }
-                }
-              } catch {}
-            }
-          } catch {}
-        });
-      })
-  );
+  event.waitUntil(dropOlderCaches().then(() => self.clients.claim()));
 });
 
-self.addEventListener("message", (event) => {
-  if (event.data === "FORCE_CLEAR_CACHE") {
-    caches.keys().then((keys) => {
-      Promise.all(keys.map((key) => caches.delete(key))).then(() => {
-        self.clients.matchAll().then((clients) => {
-          clients.forEach((client) => client.postMessage("CACHE_CLEARED"));
-        });
-      });
-    });
+// 画面を開く時は新しい版を優先する。ただし会場の「つながっているのに遅い」
+// 電波で出力窓が白いまま待たされないよう、3 秒で手元の控えに切り替える。
+const PAGE_TIMEOUT_MS = 3000;
+
+async function openPage(request) {
+  const cached = () => fromCache(BASE_PATH);
+  // 入れ替えの直後に、前の版が控えを作り直している事がある
+  dropOlderCaches().catch(() => {});
+  const network = fetch(request).then(async (response) => {
+    if (response && response.status === 200) {
+      const clone = response.clone();
+      caches.open(CACHE_NAME).then((cache) => cache.put(BASE_PATH, clone)).catch(() => {});
+    }
+    return response;
+  });
+  // 控えを返した後に失敗しても騒がない
+  network.catch(() => {});
+
+  const slow = new Promise((resolve) => setTimeout(resolve, PAGE_TIMEOUT_MS)).then(cached);
+  try {
+    return (await Promise.race([network, slow])) || (await network);
+  } catch {
+    return (
+      (await cached()) ||
+      new Response("Offline - please connect to the internet and reload", {
+        status: 503,
+        headers: { "Content-Type": "text/plain" },
+      })
+    );
   }
-});
+}
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
@@ -121,25 +126,7 @@ self.addEventListener("fetch", (event) => {
   if (url.protocol === "chrome-extension:") return;
 
   if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(BASE_PATH, clone));
-          }
-          return response;
-        })
-        .catch(() => {
-          return caches.match(BASE_PATH).then((cached) => {
-            if (cached) return cached;
-            return new Response("Offline - please connect to the internet and reload", {
-              status: 503,
-              headers: { "Content-Type": "text/plain" },
-            });
-          });
-        })
-    );
+    event.respondWith(openPage(request));
     return;
   }
 
@@ -149,7 +136,7 @@ self.addEventListener("fetch", (event) => {
 
   if (url.pathname.startsWith(ASSETS_PREFIX)) {
     event.respondWith(
-      caches.match(cacheKey).then((cached) => {
+      fromCache(cacheKey).then((cached) => {
         if (cached) return cached;
         return fetch(request).then((response) => {
           if (response && response.status === 200) {
@@ -173,9 +160,9 @@ self.addEventListener("fetch", (event) => {
         return response;
       })
       .catch(() => {
-        return caches.match(cacheKey).then((cached) => {
+        return fromCache(cacheKey).then((cached) => {
           if (cached) return cached;
-          return caches.match(request).then((cachedByReq) => {
+          return fromCache(request).then((cachedByReq) => {
             if (cachedByReq) return cachedByReq;
             return new Response("", { status: 503 });
           });

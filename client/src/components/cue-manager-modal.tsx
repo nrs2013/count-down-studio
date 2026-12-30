@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { type LocalCue } from "@/lib/local-db";
 import { useCues, useCreateCue, useUpdateCue, useDeleteCue } from "@/hooks/use-local-data";
+import { askConfirm, askNotice } from "@/lib/ask";
 import { CueOverlay, displayKey } from "@/pages/output";
 
 // Cue Manager Modal — full edit UI for the customisable cue cards.
@@ -126,7 +127,7 @@ export function CueManagerModal({ open, onClose }: { open: boolean; onClose: () 
           c.shortcutKey.toLowerCase() === draft.shortcutKey.toLowerCase()
       );
       if (dupe) {
-        alert(`キー「${displayKey(draft.shortcutKey)}」は既に「${dupe.label || "(無題)"}」に割り当てられています。\n別のキーを選んでください。`);
+        askNotice(`キー「${displayKey(draft.shortcutKey)}」は既に「${dupe.label || "(無題)"}」に割り当てられています。\n別のキーを選んでください。`);
         return;
       }
     }
@@ -157,7 +158,7 @@ export function CueManagerModal({ open, onClose }: { open: boolean; onClose: () 
 
   const handleDelete = async () => {
     if (!draft || draft.id == null) return;
-    if (!confirm(`「${draft.label}」を削除しますか？`)) return;
+    if (!(await askConfirm(`「${draft.label}」を削除しますか？`))) return;
     await deleteCue.mutateAsync(draft.id);
     setSelectedId(null);
     setDraft(null);

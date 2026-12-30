@@ -42,6 +42,8 @@ import { useAppMode } from "@/hooks/use-app-mode";
 import { SongRow, SongTableHeader, AddSongButton, AddSpecialButton, AddMCButton, AddEncoreButton, InsertionRow } from "@/components/song-row";
 import { queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { setSteadyInterval, clearSteadyInterval } from "@/lib/steady-timer";
+import { askConfirm } from "@/lib/ask";
 
 // ==================================================================
 // TotalTimeAndClockDisplay:
@@ -114,10 +116,10 @@ function TotalTimeAndClockDisplay({ concertStartAt, onReset }: { concertStartAt?
         <span style={{ ...labelStyle, color: isRunning ? "#a8a8a0" : "#5a5a54" }}>TOTAL TIME</span>
         <span style={{ ...valueStyle, color: isRunning ? "#e8b04a" : "#5a5a54" }}>{totalFormatted}</span>
         <button
-          onClick={() => {
+          onClick={async () => {
             if (!onReset) return;
             // パトロール#5 S7: 本番中の誤タップで集計が飛ばないよう確認を挟む
-            if (!confirm("TOTAL タイムをリセットしますか？\n（公演の開始時刻・MC/アンコール集計もリセットされます）")) return;
+            if (!(await askConfirm("TOTAL タイムをリセットしますか？\n（公演の開始時刻・MC/アンコール集計もリセットされます）"))) return;
             onReset();
           }}
           disabled={!isRunning}
@@ -390,7 +392,7 @@ export function PerformanceEditor({
   }, [showOutputOnDisplay, toast]);
   const [, navigate] = useLocation();
   const [showingEventInfo, setShowingEventInfo] = useState(false);
-  const eventInfoIntervalRef = useRef<ReturnType<typeof setInterval>>();
+  const eventInfoIntervalRef = useRef<number>();
   const showingEventInfoRef = useRef(false);
   const screensaverTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const screensaverActiveRef = useRef(false);
@@ -422,10 +424,13 @@ export function PerformanceEditor({
   }, [onCueButtonUp]);
 
   const stopEventInfoBroadcast = useCallback(() => {
+    // INFO を出していない時は何も送らない。曲を始めるたびに呼ばれるので、以前は
+    // 毎回、曲の前に空の画面「--- 00:00」を一度送っていた。
+    if (!showingEventInfoRef.current) return;
     showingEventInfoRef.current = false;
     setShowingEventInfo(false);
     onShowEventInfoChange?.(false);
-    clearInterval(eventInfoIntervalRef.current);
+    clearSteadyInterval(eventInfoIntervalRef.current);
     // CRITICAL: if the End-of-Show summary is on screen, do NOT broadcast a
     // fresh state from here. The receiver replaces state wholesale on each
     // broadcast, and a state without `showConcertSummary` would wipe the
@@ -474,8 +479,8 @@ export function PerformanceEditor({
     };
     eventInfoSendRef.current = sendInfo;
     sendInfo();
-    clearInterval(eventInfoIntervalRef.current);
-    eventInfoIntervalRef.current = setInterval(sendInfo, 1000);
+    clearSteadyInterval(eventInfoIntervalRef.current);
+    eventInfoIntervalRef.current = setSteadyInterval(sendInfo, 1000);
   }, [broadcast]);
 
   // cue 押下/解除を 1 秒 interval を待たずに即時反映（EVENT INFO 表示中のみ）
@@ -582,7 +587,7 @@ export function PerformanceEditor({
 
   useEffect(() => {
     if (!outputOpen && showingEventInfoRef.current) {
-      clearInterval(eventInfoIntervalRef.current);
+      clearSteadyInterval(eventInfoIntervalRef.current);
       showingEventInfoRef.current = false;
       setShowingEventInfo(false);
       onShowEventInfoChange?.(false);
@@ -594,7 +599,7 @@ export function PerformanceEditor({
   }, [stopEventInfoRef, stopEventInfoBroadcast]);
 
   useEffect(() => {
-    return () => { clearInterval(eventInfoIntervalRef.current); };
+    return () => { clearSteadyInterval(eventInfoIntervalRef.current); };
   }, []);
 
   const handleNextTitleCommit = useCallback((_songIndex: number, _nextTitleValue: string | null) => {
@@ -656,7 +661,7 @@ export function PerformanceEditor({
       }
       if (!setlist) return;
       const importName = data.name || file.name.replace(/\.(scd|json)$/i, "");
-      const confirmed = window.confirm(
+      const confirmed = await askConfirm(
         `「${importName}」をインポートしますか？\n現在のセットリストのデータは上書きされます。`
       );
       if (!confirmed) return;
@@ -1270,8 +1275,8 @@ export function PerformanceEditor({
           {/* END SHOW — finalizes the concert & broadcasts the summary screen to the sub-display. */}
           {onEndConcert && (
             <button
-              onClick={() => {
-                if (confirm("コンサートを終了しますか？\nサブディスプレイにサマリーを表示します。")) {
+              onClick={async () => {
+                if (await askConfirm("コンサートを終了しますか？\nサブディスプレイにサマリーを表示します。")) {
                   onEndConcert();
                 }
               }}
@@ -1290,14 +1295,9 @@ export function PerformanceEditor({
           {/* RESET — clears the saved TOTAL/MC/ENCORE tracking for a new concert. */}
           {onResetConcertTracking && (
             <button
-              onClick={() => {
-                if (confirm("サマリーを閉じて集計をリセットしますか？")) {
+              onClick={async () => {
+                if (await askConfirm("サマリーを閉じて集計をリセットしますか？")) {
                   onResetConcertTracking();
-                  // Also close summary overlay on sub-display.
-                  try {
-                    // Use countdown reset broadcast via a lightweight event
-                    window.dispatchEvent(new CustomEvent("cds-reset-summary"));
-                  } catch {}
                 }
               }}
               className={ctrlBtnClass}

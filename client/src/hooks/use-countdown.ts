@@ -1,6 +1,20 @@
 import { useState, useCallback, useRef, useEffect } from "react";
+import { setSteadyInterval, clearSteadyInterval } from "@/lib/steady-timer";
 
 export type CountdownStatus = "idle" | "running" | "paused" | "finished";
+
+// ある瞬間のカウントの中身（秒）。読み込み直しの後に続きから戻すのに使う。
+export interface CountdownSnapshot {
+  status: CountdownStatus;
+  isCountUp: boolean;
+  total: number;
+  remaining: number;
+  elapsed: number;
+}
+
+// 経過は「PC の時計」でなく、止まらず進むだけの時計で測る。会場でネットに
+// つながった瞬間に PC の時計が合わせ直されると、残り時間も一緒に飛んでいた。
+const nowMs = () => performance.now();
 
 interface UseCountdownReturn {
   remainingSeconds: number;
@@ -14,6 +28,7 @@ interface UseCountdownReturn {
   pause: () => void;
   resume: () => void;
   stop: () => void;
+  restore: (snap: CountdownSnapshot, passedSeconds: number) => void;
   formattedTime: string;
 }
 
@@ -23,7 +38,7 @@ export function useCountdown(): UseCountdownReturn {
   const [totalSeconds, setTotalSeconds] = useState(0);
   const [status, setStatus] = useState<CountdownStatus>("idle");
   const [isCountUp, setIsCountUp] = useState(false);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const intervalRef = useRef<number | null>(null);
   const startTimeRef = useRef<number>(0);
   const remainingAtPauseRef = useRef<number>(0);
   const elapsedAtPauseRef = useRef<number>(0);
@@ -51,7 +66,7 @@ export function useCountdown(): UseCountdownReturn {
 
   const clearTimer = useCallback(() => {
     if (intervalRef.current) {
-      clearInterval(intervalRef.current);
+      clearSteadyInterval(intervalRef.current);
       intervalRef.current = null;
     }
   }, []);
@@ -61,21 +76,23 @@ export function useCountdown(): UseCountdownReturn {
     setTotalSeconds(durationSeconds);
     setRemainingSeconds(durationSeconds);
     setElapsedSeconds(0);
+    statusRef.current = "running";
     setStatus("running");
     setIsCountUp(false);
     isCountUpRef.current = false;
-    startTimeRef.current = Date.now();
+    startTimeRef.current = nowMs();
     remainingAtPauseRef.current = durationSeconds;
     elapsedAtPauseRef.current = 0;
 
-    intervalRef.current = setInterval(() => {
-      const elapsed = (Date.now() - startTimeRef.current) / 1000;
+    intervalRef.current = setSteadyInterval(() => {
+      const elapsed = (nowMs() - startTimeRef.current) / 1000;
       const remaining = Math.max(0, remainingAtPauseRef.current - elapsed);
       setRemainingSeconds(remaining);
       setElapsedSeconds(elapsedAtPauseRef.current + elapsed);
 
       if (remaining <= 0) {
         clearTimer();
+        statusRef.current = "finished";
         setStatus("finished");
       }
     }, 200);
@@ -86,15 +103,16 @@ export function useCountdown(): UseCountdownReturn {
     setTotalSeconds(0);
     setRemainingSeconds(0);
     setElapsedSeconds(0);
+    statusRef.current = "running";
     setStatus("running");
     setIsCountUp(true);
     isCountUpRef.current = true;
-    startTimeRef.current = Date.now();
+    startTimeRef.current = nowMs();
     remainingAtPauseRef.current = 0;
     elapsedAtPauseRef.current = 0;
 
-    intervalRef.current = setInterval(() => {
-      const elapsed = (Date.now() - startTimeRef.current) / 1000;
+    intervalRef.current = setSteadyInterval(() => {
+      const elapsed = (nowMs() - startTimeRef.current) / 1000;
       const total = elapsedAtPauseRef.current + elapsed;
       setElapsedSeconds(total);
       setRemainingSeconds(total);
@@ -104,7 +122,7 @@ export function useCountdown(): UseCountdownReturn {
   const pause = useCallback(() => {
     if (statusRef.current !== "running") return;
     clearTimer();
-    const elapsed = (Date.now() - startTimeRef.current) / 1000;
+    const elapsed = (nowMs() - startTimeRef.current) / 1000;
     if (isCountUpRef.current) {
       elapsedAtPauseRef.current = elapsedAtPauseRef.current + elapsed;
       setElapsedSeconds(elapsedAtPauseRef.current);
@@ -131,10 +149,10 @@ export function useCountdown(): UseCountdownReturn {
     if (statusRef.current !== "paused") return;
     statusRef.current = "running";
     setStatus("running");
-    startTimeRef.current = Date.now();
+    startTimeRef.current = nowMs();
 
-    intervalRef.current = setInterval(() => {
-      const elapsed = (Date.now() - startTimeRef.current) / 1000;
+    intervalRef.current = setSteadyInterval(() => {
+      const elapsed = (nowMs() - startTimeRef.current) / 1000;
       if (isCountUpRef.current) {
         const total = elapsedAtPauseRef.current + elapsed;
         setElapsedSeconds(total);
@@ -152,11 +170,34 @@ export function useCountdown(): UseCountdownReturn {
     }, 200);
   }, [clearTimer]);
 
+  // 読み込み直しの後、離れていた秒数ぶん進めて続きから数える。
+  const restore = useCallback((snap: CountdownSnapshot, passedSeconds: number) => {
+    clearTimer();
+    const passed = snap.status === "running" ? Math.max(0, passedSeconds) : 0;
+    const elapsed = snap.elapsed + passed;
+    const remaining = snap.isCountUp ? elapsed : Math.max(0, snap.remaining - passed);
+    isCountUpRef.current = snap.isCountUp;
+    setIsCountUp(snap.isCountUp);
+    setTotalSeconds(snap.total);
+    elapsedAtPauseRef.current = elapsed;
+    remainingAtPauseRef.current = snap.isCountUp ? 0 : remaining;
+    setElapsedSeconds(elapsed);
+    setRemainingSeconds(remaining);
+    if (snap.status === "running") {
+      statusRef.current = "paused";
+      resume();
+    } else {
+      statusRef.current = snap.status;
+      setStatus(snap.status);
+    }
+  }, [clearTimer, resume]);
+
   const stop = useCallback(() => {
     clearTimer();
     setRemainingSeconds(0);
     setElapsedSeconds(0);
     setTotalSeconds(0);
+    statusRef.current = "idle";
     setStatus("idle");
     setIsCountUp(false);
     isCountUpRef.current = false;
@@ -185,6 +226,7 @@ export function useCountdown(): UseCountdownReturn {
     pause,
     resume,
     stop,
+    restore,
     formattedTime,
   };
 }
