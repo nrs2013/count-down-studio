@@ -1,6 +1,8 @@
 import { useEffect, useRef, useCallback, useState } from "react";
 import { type CountdownStatus } from "./use-countdown";
 import { type LocalCue } from "@/lib/local-db";
+import { askNotice } from "@/lib/ask";
+import { useWakeLock } from "@/hooks/use-wake-lock";
 
 export interface CountdownState {
   formattedTime: string;
@@ -54,21 +56,42 @@ const BC_CHANNEL_NAME = "songcountdown-sync";
 const PM_TYPE = "songcountdown-state";
 const PM_PING_TYPE = "songcountdown-ping";
 
-export function closeOutputWindowExternal() {
-  try { localStorage.removeItem(LS_OUTPUT_ALIVE_KEY); } catch (_) {}
-  try { localStorage.setItem(LS_PING_KEY, JSON.stringify({ type: "request-close", _ts: Date.now() })); } catch (_) {}
-  try {
-    const bc = new BroadcastChannel(BC_CHANNEL_NAME);
-    bc.postMessage({ type: "request-close" });
-    bc.close();
-  } catch (_) {}
-}
-
 export function useCountdownBroadcaster() {
   const [outputOpen, setOutputOpen] = useState(false);
   const [outputFullscreen, setOutputFullscreen] = useState(false);
+  // 本番の途中で、OFF を押していないのに出力窓が消えた状態。
+  // この間も MIDI は受け続ける（manage.tsx）。
+  const [outputLost, setOutputLost] = useState(false);
+  const deliberateCloseRef = useRef(false);
   const outputWindowRef = useRef<Window | null>(null);
+  useWakeLock(outputOpen || outputLost);
+
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    if (outputOpen) {
+      wasOpenRef.current = true;
+      deliberateCloseRef.current = false;
+      setOutputLost(false);
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      if (!deliberateCloseRef.current && (window as any).__cdsActive) setOutputLost(true);
+    }
+  }, [outputOpen]);
   const bcRef = useRef<BroadcastChannel | null>(null);
+  // このタブが最後に送った時刻。0 = まだ一度も送っていない。
+  const lastSentTsRef = useRef(0);
+  // 出力窓の「今の中身をください」に答えてよいのは、最後に送ったタブだけ。
+  // 一覧の画面や、使わなくなった古いタブまで答えると、舞台袖が「--- 00:00」や
+  // 前の曲に化け、一時停止中はそのまま戻らなかった。
+  const isLatestSender = () => {
+    if (!lastSentTsRef.current) return false;
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      return !raw || (JSON.parse(raw)._ts ?? 0) <= lastSentTsRef.current;
+    } catch (_) {
+      return true;
+    }
+  };
   const lastStateRef = useRef<CountdownState>({
     formattedTime: "--:--",
     status: "idle",
@@ -138,13 +161,14 @@ export function useCountdownBroadcaster() {
             // Without these last two, /output reloading mid-show would lose the
             // summary or info screen and revert to a blank countdown view.
             const last = lastStateRef.current;
+            if (!isLatestSender()) return;
             if (
               last.songTitle ||
               last.status !== "idle" ||
               last.showConcertSummary ||
               last.showEventInfo
             ) {
-              localStorage.setItem(LS_KEY, JSON.stringify({ ...last, _ts: Date.now() }));
+              sendToOutput(last);
             }
           }
         } catch (_) {}
@@ -165,7 +189,7 @@ export function useCountdownBroadcaster() {
           setOutputFullscreen(!!e.data.fullscreen);
         }
         if (e.data.action === "request-state") {
-          sendToOutput(lastStateRef.current);
+          if (isLatestSender()) sendToOutput(lastStateRef.current);
         }
       }
     };
@@ -183,7 +207,7 @@ export function useCountdownBroadcaster() {
         setOutputFullscreen(!!e.data.fullscreen);
       }
       if (e.data?.type === "request-state") {
-        sendToOutput(lastStateRef.current);
+        if (isLatestSender()) sendToOutput(lastStateRef.current);
       }
     };
     try { bcRef.current?.addEventListener("message", handleBc); } catch (_) {}
@@ -196,7 +220,13 @@ export function useCountdownBroadcaster() {
   }, []);
 
   const sendToOutput = useCallback((state: CountdownState) => {
-    const data = { ...state, _ts: Date.now() };
+    // 番号は必ず前より大きくする。同じ 1/1000 秒に 2 つ送ると、出力窓が 2 つ目を
+    // 「もう見た」と捨てる。END の行で終演サマリーが出ない事があったのはこれ。
+    // PC の時計が大きく戻った時（5 秒以上）は、受け手と同じ決まりで数え直す。
+    const now = Date.now();
+    const last = lastSentTsRef.current;
+    const data = { ...state, _ts: last - now >= 5000 ? now : Math.max(now, last + 1) };
+    lastSentTsRef.current = data._ts;
     try {
       if (outputWindowRef.current && !outputWindowRef.current.closed) {
         outputWindowRef.current.postMessage({ type: PM_TYPE, state: data }, "*");
@@ -271,7 +301,7 @@ export function useCountdownBroadcaster() {
       openingRef.current = false;
       setOutputOpen(false);
       try {
-        alert(
+        askNotice(
           "出力ウィンドウを開けませんでした。\n\n" +
           "ブラウザがポップアップをブロックしています。\n" +
           "アドレスバー右端の「ポップアップとリダイレクト」アイコンをクリックし、\n" +
@@ -332,6 +362,8 @@ export function useCountdownBroadcaster() {
   }, [sendToOutput]);
 
   const closeOutputWindow = useCallback(() => {
+    deliberateCloseRef.current = true;
+    setOutputLost(false);
     try { localStorage.removeItem(LS_OUTPUT_ALIVE_KEY); } catch (_) {}
 
     const sendCloseSignals = () => {
@@ -372,14 +404,6 @@ export function useCountdownBroadcaster() {
     setOutputOpen(false);
     setOutputFullscreen(false);
   }, []);
-
-  const toggleOutputWindow = useCallback(() => {
-    if (outputOpen) {
-      closeOutputWindow();
-    } else {
-      openOutputWindow();
-    }
-  }, [outputOpen, closeOutputWindow, openOutputWindow]);
 
   useEffect(() => {
     const handleBeforeUnload = () => {
@@ -542,7 +566,7 @@ export function useCountdownBroadcaster() {
     return sec ? "blocked" : "no-secondary";
   }, [isOutputWindowAlive, openOutputWindow, requestOutputFullscreen]);
 
-  return { broadcast, showOutputOnDisplay, openOutputWindow, closeOutputWindow, toggleOutputWindow, outputOpen, outputFullscreen, requestOutputFullscreen };
+  return { broadcast, showOutputOnDisplay, openOutputWindow, closeOutputWindow, outputOpen, outputLost, outputFullscreen, requestOutputFullscreen };
 }
 
 export function useCountdownReceiver() {

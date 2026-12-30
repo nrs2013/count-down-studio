@@ -5,6 +5,7 @@ import { CountdownDisplay } from "@/components/countdown-display";
 import { EventInfoDisplay } from "@/components/event-info-display";
 import { useCues } from "@/hooks/use-local-data";
 import { type LocalCue } from "@/lib/local-db";
+import { useWakeLock } from "@/hooks/use-wake-lock";
 
 // ===== Concert End Summary =====
 // Displayed on the sub-display when the director presses "End Show" in the main app.
@@ -551,6 +552,7 @@ export default function Output() {
   }, [isLegitOutput, setLocation]);
 
   const state = useCountdownReceiver();
+  useWakeLock(true);
 
   // Mirror "show in progress" into the same window flag /manage uses, so
   // main.tsx's SW auto-reload defers on THIS window too — without it a

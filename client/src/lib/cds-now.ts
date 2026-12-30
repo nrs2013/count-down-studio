@@ -83,7 +83,8 @@ export async function clearCdsNow(): Promise<void> {
 // phone-staff stops seeing a ghost countdown after the director leaves;
 // React's unmount cleanup does NOT run on browser tab close.
 //
-// Call once on mount; the registration sticks until disconnection.
+// 送っている PC だけが登録する。以前は CDS を開いただけの別の PC も登録して
+// いて、その PC を閉じると本番中のスマホ全員の表示が消えていた。
 export function registerCdsNowDisconnect(): void {
   try {
     onDisconnect(nowRef()).remove();
@@ -91,6 +92,12 @@ export function registerCdsNowDisconnect(): void {
     // Best-effort; if Firebase isn't ready yet we accept the worst case
     // (a stale node if the tab closes before any state arrives).
   }
+}
+
+export function cancelCdsNowDisconnect(): void {
+  try {
+    onDisconnect(nowRef()).cancel().catch(() => {});
+  } catch {}
 }
 
 // Fires the callback every time the Firebase connection (re)establishes.

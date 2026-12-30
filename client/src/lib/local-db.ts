@@ -94,7 +94,10 @@ function getDB() {
           }
         }
       },
+      // 途中で切れたら、次の操作でつなぎ直す（以後の保存が全部失敗するのを防ぐ）
+      terminated() { dbPromise = null; },
     });
+    dbPromise.catch(() => { dbPromise = null; });
   }
   return dbPromise;
 }
@@ -124,10 +127,13 @@ export const localDB = {
 
   async updateSetlist(id: number, data: Partial<LocalSetlist>): Promise<LocalSetlist> {
     const db = await getDB();
-    const existing = await db.get("setlists", id);
-    if (!existing) throw new Error("Setlist not found");
+    // updateSong と同じく、読みと書きを 1 つにまとめる
+    const tx = db.transaction("setlists", "readwrite");
+    const existing = await tx.store.get(id);
+    if (!existing) { await tx.done; throw new Error("Setlist not found"); }
     const updated = { ...existing, ...data, id };
-    await db.put("setlists", updated);
+    await tx.store.put(updated);
+    await tx.done;
     return updated;
   },
 

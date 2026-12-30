@@ -56,7 +56,7 @@ function moveToMainScreen() {
 
 moveToMainScreen();
 
-const SW_CACHE_NAME = "songcountdown-v84";
+const SW_CACHE_NAME = "songcountdown-v85";
 
 // Build banner — visible on every page load so we can tell at a glance
 // whether the director's tab is running the latest deploy.
@@ -65,15 +65,13 @@ const SW_CACHE_NAME = "songcountdown-v84";
 console.log("%c[CDS] build " + SW_CACHE_NAME + " loaded", "color:#c186c8;font-weight:600");
 
 
-async function clearOldCaches() {
-  try {
-    const keys = await caches.keys();
-    const oldKeys = keys.filter((k) => k !== SW_CACHE_NAME);
-    if (oldKeys.length > 0) {
-      await Promise.all(oldKeys.map((k) => caches.delete(k)));
-    }
-  } catch {}
-}
+// 古い版の控えを消すのは sw.js だけ。以前はこのページも「自分の版以外」を
+// 消していて、本番中に新しい版が届くと、届いたばかりの新しい控えを古い画面が
+// 消してしまい、次に電波の無い所で開くと真っ白になり得た。
+
+// 曲のデータはこのブラウザの中にしか無い。PC の空きが減った時に Chrome が
+// 勝手に消す対象から外してもらう。
+try { navigator.storage?.persist?.().catch(() => {}); } catch {}
 
 if ("serviceWorker" in navigator) {
   // Auto-reload when a brand-new Service Worker takes over the page.
@@ -133,8 +131,6 @@ if ("serviceWorker" in navigator) {
   });
 
   window.addEventListener("load", async () => {
-    await clearOldCaches();
-
     try {
       const registrations = await navigator.serviceWorker.getRegistrations();
       for (const reg of registrations) {
@@ -145,17 +141,6 @@ if ("serviceWorker" in navigator) {
     const SW_URL = (import.meta.env.BASE_URL || "/") + "sw.js";
     navigator.serviceWorker.register(SW_URL).then((reg) => {
       reg.update();
-
-      reg.addEventListener("updatefound", () => {
-        const newWorker = reg.installing;
-        if (newWorker) {
-          newWorker.addEventListener("statechange", () => {
-            if (newWorker.state === "activated") {
-              clearOldCaches();
-            }
-          });
-        }
-      });
     }).catch(() => {});
 
     navigator.serviceWorker.ready.then(async () => {

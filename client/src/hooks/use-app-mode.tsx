@@ -3,10 +3,10 @@ import { useCountdownBroadcaster, type CountdownState } from "./use-countdown-br
 
 interface AppModeContextValue {
   outputOpen: boolean;
+  outputLost: boolean;
   outputFullscreen: boolean;
   openOutputWindow: () => void;
   closeOutputWindow: () => void;
-  toggleOutputWindow: () => void;
   broadcast: (state: CountdownState) => void;
   requestOutputFullscreen: () => void;
   showOutputOnDisplay: (opts?: { skipPermissionCheck?: boolean }) => Promise<"opened" | "fullscreen" | "blocked" | "no-secondary" | "needs-permission">;
@@ -15,15 +15,15 @@ interface AppModeContextValue {
 const AppModeContext = createContext<AppModeContextValue | null>(null);
 
 export function AppModeProvider({ children }: { children: React.ReactNode }) {
-  const { broadcast, openOutputWindow, closeOutputWindow, toggleOutputWindow, outputOpen, outputFullscreen, requestOutputFullscreen, showOutputOnDisplay } = useCountdownBroadcaster();
+  const { broadcast, openOutputWindow, closeOutputWindow, outputOpen, outputLost, outputFullscreen, requestOutputFullscreen, showOutputOnDisplay } = useCountdownBroadcaster();
 
   return (
     <AppModeContext.Provider value={{
       outputOpen,
+      outputLost,
       outputFullscreen,
       openOutputWindow,
       closeOutputWindow,
-      toggleOutputWindow,
       broadcast,
       requestOutputFullscreen,
       showOutputOnDisplay,

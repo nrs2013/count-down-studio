@@ -10,6 +10,7 @@ import {
   useDuplicateSetlist,
 } from "@/hooks/use-local-data";
 import { localDB } from "@/lib/local-db";
+import { askConfirm } from "@/lib/ask";
 
 // PROMPTER-STUDIO-style setlist picker:
 // Deep dark canvas with subtle radial accents, brand topbar, hero title,
@@ -66,7 +67,7 @@ export default function Home() {
     navigate("/manage");
   };
 
-  const handleDelete = (id: number) => {
+  const handleDelete = async (id: number) => {
     if (deleteConfirm === id) {
       // 2nd tap: extra OS-level confirm with the setlist name + song count
       // so the director can't lose a show by accidentally double-tapping
@@ -75,7 +76,7 @@ export default function Home() {
       const setlist = setlists.find(s => s.id === id);
       const name = setlist?.name || "(無題)";
       const count = songCounts[id] ?? 0;
-      const ok = window.confirm(
+      const ok = await askConfirm(
         `「${name}」を本当に削除しますか？\n含まれる ${count} 曲もまとめて消えます。`
       );
       if (ok) {

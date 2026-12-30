@@ -11,6 +11,7 @@ import Manage from "@/pages/manage";
 import Output from "@/pages/output";
 import OutputFirebase from "@/pages/output-firebase";
 import NotFound from "@/pages/not-found";
+import { askConfirm } from "@/lib/ask";
 import { ErrorBoundary } from "@/components/error-boundary";
 
 const INSTANCE_CHANNEL = "songcountdown-instance";
@@ -332,11 +333,11 @@ function AppHeader() {
       <ModeTabBar
         outputOpen={outputOpen}
         onOutputOn={handleOutputOn}
-        onOutputOff={() => {
+        onOutputOff={async () => {
           // SET LIST / OFF は隣接ボタン。本番中の誤タップで客前の LED が
           // 消えるので、ショー進行中だけ一度だけ確認する。
           if ((window as any).__cdsActive || (window as any).__cdsOverlayActive) {
-            if (!confirm("ショー進行中です。サブディスプレイ（LED / プロジェクター）を消しますか？")) return;
+            if (!(await askConfirm("ショー進行中です。サブディスプレイ（LED / プロジェクター）を消しますか？"))) return;
           }
           closeOutputWindow();
         }}
